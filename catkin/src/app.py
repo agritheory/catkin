@@ -42,8 +42,11 @@ except Exception:
 
 JWT_SECRET = env.str("JWT_SECRET", "your-secret-key-change-in-production")
 FERNET_KEY = env.str("FERNET_KEY", None)
-DEFAULT_REDIRECT = env.str("DEFAULT_REDIRECT", "/")
+# "/" behind Caddy always redirects to login; send users to a forward_auth-protected app instead
+DEFAULT_REDIRECT = env.str("DEFAULT_REDIRECT", "/app1/")
+OAUTH_CALLBACK_BASE = env.str("OAUTH_CALLBACK_BASE", "").rstrip("/")
 OAUTH_CALLBACK_HOST = env.str("OAUTH_CALLBACK_HOST", "")
+FRAPPE_REDIRECT_URI = env.str("FRAPPE_REDIRECT_URI", "").strip()
 COOKIE_DOMAIN = env.str("COOKIE_DOMAIN", None)
 SECURE_COOKIES = env.bool("SECURE_COOKIES", False)
 
@@ -52,6 +55,31 @@ fernet = None
 
 if FERNET_KEY:
 	fernet = Fernet(FERNET_KEY.encode())
+
+
+def _oauth_callback_base() -> str:
+	"""Public base URL (scheme + host[:port]) used in OAuth redirect_uri — must match Frappe Redirect URIs."""
+	if OAUTH_CALLBACK_BASE:
+		return OAUTH_CALLBACK_BASE
+	if OAUTH_CALLBACK_HOST:
+		scheme = request.headers.get("X-Forwarded-Proto", request.scheme)
+		return f"{scheme}://{OAUTH_CALLBACK_HOST}"
+	return request.url_root.rstrip("/")
+
+
+def _oauth_redirect_uri(provider_name: str) -> str:
+	"""Exact redirect_uri for authorize + token exchange (must be identical and registered in Frappe)."""
+	if provider_name == "frappe" and FRAPPE_REDIRECT_URI:
+		return FRAPPE_REDIRECT_URI
+	base = _oauth_callback_base()
+	return f"{base}/auth/oauth/{provider_name}/callback"
+
+
+def _normalize_redirect_url(redirect_url: str | None) -> str:
+	"""Caddy sends users to login with redirect=/, but / is not a useful post-login destination."""
+	if not redirect_url or redirect_url == "/":
+		return DEFAULT_REDIRECT
+	return redirect_url
 
 
 async def get_user_by_username(username: str) -> Any:
@@ -140,7 +168,7 @@ async def index() -> str:
 @app.route("/auth/login", methods=["GET"])
 async def login_page() -> str:
 	"""Display login form with OAuth providers"""
-	redirect_url = request.args.get("redirect", DEFAULT_REDIRECT)
+	redirect_url = _normalize_redirect_url(request.args.get("redirect", DEFAULT_REDIRECT))
 	error = request.args.get("error")
 	message = request.args.get("message")
 
@@ -165,7 +193,7 @@ async def handle_login() -> ResponseTypes:
 	form = await request.form
 	username: str = form.get("username")  # type: ignore
 	password: str = form.get("password")  # type: ignore
-	redirect_url: str = form.get("redirect", DEFAULT_REDIRECT)
+	redirect_url = _normalize_redirect_url(form.get("redirect", DEFAULT_REDIRECT))
 
 	try:
 		user = await get_user_by_username(username)
@@ -220,13 +248,8 @@ async def oauth_login(provider_name: str) -> ResponseTypes:
 			_logger.error(f"Provider '{provider_name}' not found in database")
 			return redirect(url_for("login_page", error=f"Provider {provider_name} not found"))
 
-		# Use fixed callback host if configured, otherwise derive from request
-		if OAUTH_CALLBACK_HOST:
-			callback_base = f"{request.scheme}://{OAUTH_CALLBACK_HOST}"
-		else:
-			callback_base = request.url_root.rstrip("/")
-
-		redirect_uri = callback_base + f"/auth/oauth/{provider_name}/callback"
+		redirect_uri = _oauth_redirect_uri(provider_name)
+		_logger.info("OAuth authorize %s redirect_uri=%s", provider_name, redirect_uri)
 		state = secrets.token_urlsafe(32)
 		original_redirect = request.args.get("redirect", DEFAULT_REDIRECT)
 
@@ -280,14 +303,14 @@ async def oauth_callback(provider_name: str) -> ResponseTypes:
 			_logger.error("Fernet key is not configured, cannot decrypt state")
 			return redirect(url_for("login_page", error="OAuth configuration error"))
 
-		# Use fixed callback host for token exchange (must match authorize request)
-		if OAUTH_CALLBACK_HOST:
-			callback_base = f"{request.scheme}://{OAUTH_CALLBACK_HOST}"
-		else:
-			callback_base = request.url_root.rstrip("/")
+		redirect_uri = _oauth_redirect_uri(provider_name)
+		_logger.info("OAuth token exchange %s redirect_uri=%s", provider_name, redirect_uri)
+		token_data, token_error = await exchange_code_for_token(
+			provider, fernet, code, redirect_uri
+		)
 
-		redirect_uri = callback_base + f"/auth/oauth/{provider_name}/callback"
-		token_data = await exchange_code_for_token(provider, fernet, code, redirect_uri)
+		if token_error:
+			return redirect(url_for("login_page", error=token_error))
 
 		if not token_data or "access_token" not in token_data:
 			return redirect(url_for("login_page", error="Failed to get access token"))

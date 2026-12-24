@@ -25,6 +25,8 @@ touch .env
 
 ## Step 2: Start All Services
 
+Compose runs Postgres, the **Catkin auth** container (port 5000), **Caddy** (port 8000 on the host), and two demo nginx apps. Caddy is not included inside the Catkin image.
+
 ```bash
 # Start all services (auth, apps, caddy, database)
 docker compose up -d

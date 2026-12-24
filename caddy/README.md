@@ -2,6 +2,8 @@
 
 This folder contains all files related to the Caddy JWT authentication system that secures normally unsecured services using JWT tokens from the catkin authentication service.
 
+In the repo's `docker-compose.yml`, **Caddy is a separate container** from the Catkin auth image (`ghcr.io/agritheory/catkin`). Caddy proxies `/auth/*` and `/static/*` to `auth:5000` and uses `forward_auth` for protected paths. The published Catkin image does not bundle Caddy.
+
 ## Key Features
 
 - **Single Sign-On**: One login protects multiple services

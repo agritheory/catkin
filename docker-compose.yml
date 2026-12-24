@@ -9,7 +9,7 @@
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_DB: catkin_auth
       POSTGRES_USER: postgres
@@ -19,7 +19,8 @@ services:
     networks:
       - catkin-network
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Postgres 18+ images store data under /var/lib/postgresql/<major>/ (see docker-library/postgres#1259)
+      - postgres_data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -44,7 +45,18 @@ services:
       - catkin-network
     volumes:
       - ./catkin:/app/catkin
-    command: poetry run uvicorn catkin.src.app:app --host 0.0.0.0 --port 5000 --reload
+    command:
+      [
+        "python",
+        "-m",
+        "uvicorn",
+        "catkin.src.app:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "5000",
+        "--reload",
+      ]
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -70,7 +82,7 @@ services:
 
   # Caddy reverse proxy with JWT authentication
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     ports:
       - "8000:80"
       - "443:443"
