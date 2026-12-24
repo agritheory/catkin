@@ -1,5 +1,5 @@
 #!/bin/bash
-# run.sh - Helper script to run the catkin container with proper configuration
+# run.sh - Helper script to run the catkin auth container (Python only; use docker compose for Caddy)
 
 # Default values
 IMAGE_NAME="catkin-auth"
@@ -9,11 +9,9 @@ DATABASE_PORT="5432"
 DATABASE_USER="postgres"
 DATABASE_PASSWORD="postgres"
 DATABASE_NAME="catkin_auth"
-JWT_SECRET=$(openssl rand -hex 32) # Generate a random secret
+JWT_SECRET=$(openssl rand -hex 32)
 CATKIN_PORT=5000
-HOST_PORT=8080
 
-# Help message
 show_help() {
     echo "Usage: $0 [options]"
     echo
@@ -27,14 +25,15 @@ show_help() {
     echo "  -w, --db-password PASS    Database password (default: $DATABASE_PASSWORD)"
     echo "  -n, --db-name NAME        Database name (default: $DATABASE_NAME)"
     echo "  -s, --jwt-secret SECRET   JWT secret (default: randomly generated)"
-    echo "  -P, --port PORT           Host port to map to container port 80 (default: $HOST_PORT)"
+    echo "  -P, --port PORT           Host port for the auth API (default: $CATKIN_PORT)"
     echo
     echo "Example:"
-    echo "  $0 --db-host postgres-server --db-port 5432 --port 8080"
+    echo "  $0 --db-host postgres-server --db-port 5432 --port 5000"
+    echo
+    echo "For Caddy forward-auth and demo apps, use: docker compose up -d"
     echo
 }
 
-# Parse command line arguments
 while [[ $# -gt 0 ]]; do
     key="$1"
     case $key in
@@ -75,7 +74,7 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -P|--port)
-            HOST_PORT="$2"
+            CATKIN_PORT="$2"
             shift 2
             ;;
         *)
@@ -86,40 +85,39 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Construct DATABASE_URL
 DATABASE_URL="postgresql://${DATABASE_USER}:${DATABASE_PASSWORD}@${DATABASE_HOST}:${DATABASE_PORT}/${DATABASE_NAME}"
 echo "Using PostgreSQL database at ${DATABASE_HOST}:${DATABASE_PORT}"
 
-# Build the container if needed
 if ! docker images | grep -q "$IMAGE_NAME"; then
     echo "Building Docker image: $IMAGE_NAME"
     docker build -t "$IMAGE_NAME" .
 fi
 
-# Check if container is already running
 if docker ps | grep -q "$CONTAINER_NAME"; then
     echo "Container $CONTAINER_NAME is already running. Stopping it..."
     docker stop "$CONTAINER_NAME"
     docker rm "$CONTAINER_NAME"
 fi
 
-# Run the container
+FERNET_KEY="${FERNET_KEY:-$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())' 2>/dev/null || echo "$JWT_SECRET")}"
+
 echo "Starting container with DATABASE_URL=$DATABASE_URL"
 docker run -d \
     --name "$CONTAINER_NAME" \
-    -p "${HOST_PORT}:80" \
     -p "${CATKIN_PORT}:5000" \
     -e "DATABASE_URL=${DATABASE_URL}" \
     -e "JWT_SECRET=${JWT_SECRET}" \
-    -e "FERNET_KEY=${JWT_SECRET}" \
+    -e "FERNET_KEY=${FERNET_KEY}" \
     "$IMAGE_NAME"
 
 echo
 echo "Container started!"
-echo "Access the application at: http://localhost:${HOST_PORT}"
-echo "Direct access to the API: http://localhost:${CATKIN_PORT}"
+echo "Auth API: http://localhost:${CATKIN_PORT}/auth/login"
+echo "Health:   http://localhost:${CATKIN_PORT}/health"
 echo
 echo "JWT_SECRET: ${JWT_SECRET}"
 echo
 echo "To view logs: docker logs $CONTAINER_NAME"
 echo "To stop the container: docker stop $CONTAINER_NAME"
+echo "Full stack with Caddy: docker compose up -d"
+echo

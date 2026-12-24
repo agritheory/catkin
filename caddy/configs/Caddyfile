@@ -26,7 +26,10 @@
 
 	# Authentication service - catkin app (all other auth routes)
 	handle /auth/* {
-		reverse_proxy auth:5000
+		reverse_proxy auth:5000 {
+			header_up X-Forwarded-Proto {http.request.scheme}
+			header_up X-Forwarded-Host {http.request.host}
+		}
 	}
 
 	# Example protected apps with new path structure
@@ -81,13 +84,8 @@
 		}
 	}
 
-	# Root path - redirect to login page
-	handle_path / {
-		redir /auth/login 302
-	}
-
-	# Catch-all for other paths - redirect to login
+	# Catch-all — explicit matcher avoids redir misparsing inside handle (path/status swap)
 	handle {
-		redir /auth/login?redirect={uri} 302
+		redir * /auth/login temporary
 	}
 }

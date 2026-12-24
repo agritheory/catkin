@@ -104,7 +104,7 @@ async def create_default_providers(db: Database, fernet: Fernet) -> None:
 			"authorize_url": "/api/method/frappe.integrations.oauth2.authorize",
 			"access_token_url": "/api/method/frappe.integrations.oauth2.get_token",
 			"api_endpoint": "/api/method/frappe.integrations.oauth2.openid_profile",
-			"scopes": "openid email profile",
+			"scopes": "openid all",
 		},
 		{
 			"name": "google",
@@ -259,20 +259,33 @@ def build_authorize_url(
 	return f"{auth_url}?{urlencode(params, quote_via=quote)}"
 
 
+def _parse_oauth_error_response(response: httpx.Response) -> str:
+	try:
+		payload = response.json()
+	except Exception:
+		return response.text[:200] or f"HTTP {response.status_code}"
+
+	for key in ("description", "error_description", "message", "error"):
+		value = payload.get(key)
+		if value:
+			return str(value)
+	return response.text[:200] or f"HTTP {response.status_code}"
+
+
 async def exchange_code_for_token(
 	provider: OAuthProvider, fernet: Fernet, code: str, redirect_uri: str
-) -> dict | None:
-	"""Exchange authorization code for access token"""
+) -> tuple[dict | None, str | None]:
+	"""Exchange authorization code for access token. Returns (token_json, error_message)."""
 
 	if not provider.client_secret:
 		_logger.error(f"No client secret for provider {provider.name}")
-		return None
+		return None, "OAuth client secret not configured"
 
 	try:
 		client_secret = fernet.decrypt(provider.client_secret).decode()
 	except Exception as e:
 		_logger.error(f"Failed to decrypt client secret for {provider.name}: {e}")
-		return None
+		return None, "OAuth client secret could not be decrypted"
 
 	base_url = provider.custom_base_url or provider.base_url or ""
 	if provider.access_token_url and provider.access_token_url.startswith("http"):
@@ -292,21 +305,24 @@ async def exchange_code_for_token(
 		async with httpx.AsyncClient() as client:
 			response = await client.post(token_url, data=data)
 			if response.status_code == 200:
-				return response.json()
-			else:
-				_logger.error(
-					f"Token exchange failed for {provider.name}: {response.status_code} - {response.text}"
-				)
-				return None
+				return response.json(), None
+			error_message = _parse_oauth_error_response(response)
+			_logger.error(
+				"Token exchange failed for %s: %s - %s",
+				provider.name,
+				response.status_code,
+				response.text,
+			)
+			return None, error_message
 	except httpx.ConnectError as e:
 		_logger.error(f"Connection error while exchanging token for {provider.name}: {e}")
-		return None
+		return None, "Could not reach OAuth provider for token exchange"
 	except httpx.ReadTimeout:
 		_logger.error(f"Request for exchanging token with {provider.name} timed out")
-		return None
+		return None, "OAuth token exchange timed out"
 	except Exception as e:
 		_logger.error(f"Token exchange error for {provider.name}: {e}")
-		return None
+		return None, "OAuth token exchange failed"
 
 
 async def get_user_info(provider: OAuthProvider, access_token: str) -> dict | None:

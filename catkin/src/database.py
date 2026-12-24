@@ -83,26 +83,36 @@ async def create_schema(db: Database) -> None:
 async def create_admin_user(
 	db: Database, fernet: Fernet, admin_email: str, admin_password: str
 ) -> None:
-	query = 'SELECT id FROM "user" WHERE username = $1'
-	exists = await db.fetch_one(query, admin_email)
+	encrypted_password = (
+		fernet.encrypt(admin_password.encode()) if admin_password else None
+	)
+	exists = await db.fetch_one('SELECT id FROM "user" WHERE username = $1', admin_email)
 
-	if not exists:
-		encrypted_password = (
-			fernet.encrypt(admin_password.encode()) if admin_password else None
-		)
-
-		query = """
-			INSERT INTO "user" (username, password_hash, disabled, owner, modified_by)
-			VALUES ($1, $2, false, $3, $4)
-		"""
+	if exists:
 		await db.execute(
-			query,
-			admin_email,
+			"""
+			UPDATE "user"
+			SET password_hash = $1, modified = CURRENT_TIMESTAMP, modified_by = $2
+			WHERE username = $2
+			""",
 			encrypted_password,
 			admin_email,
-			admin_email,
 		)
-		_logger.info(f"{admin_email} user created successfully")
+		_logger.info(f"{admin_email} admin password synced from environment")
+		return
+
+	query = """
+		INSERT INTO "user" (username, password_hash, disabled, owner, modified_by)
+		VALUES ($1, $2, false, $3, $4)
+	"""
+	await db.execute(
+		query,
+		admin_email,
+		encrypted_password,
+		admin_email,
+		admin_email,
+	)
+	_logger.info(f"{admin_email} user created successfully")
 
 
 async def initialize_db() -> None:
@@ -159,7 +169,7 @@ async def create_default_providers(db: Database, fernet: Fernet) -> None:
 			"authorize_url": "/api/method/frappe.integrations.oauth2.authorize",
 			"access_token_url": "/api/method/frappe.integrations.oauth2.get_token",
 			"api_endpoint": "/api/method/frappe.integrations.oauth2.openid_profile",
-			"scopes": "openid email profile",
+			"scopes": "openid all",
 		},
 		{
 			"name": "google",

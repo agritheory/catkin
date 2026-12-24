@@ -14,12 +14,11 @@ A lightweight authentication server built with Quart that provides both local an
 
 ## Architecture
 
-- **Backend**: Quart (async Python web framework)
-- **Database**: PostgreSQL 16
+- **Runtime**: Python 3.13+ (Quart async web framework)
+- **Database**: PostgreSQL 18 (Compose demo uses `postgres:18-alpine`)
 - **Authentication**: JWT tokens with HTTP-only cookies
 - **Encryption**: Fernet symmetric encryption for sensitive data
-- **Deployment**: Docker with docker-compose
-- **Reverse Proxy**: Caddy with forward authentication
+- **Deployment**: Auth service Docker image on port **5000**; Caddy is a **sibling** Compose service for forward-auth and demos
 
 ## Quick Start
 
@@ -69,15 +68,19 @@ A lightweight authentication server built with Quart that provides both local an
      - Admin: http://localhost:8000/admin/
    - Assets: http://localhost:8000/static/
 
-### Using Docker Run with GHCR
+### Using Docker Run with GHCR (auth service only)
+
+The published image runs the Quart auth API only. Pair it with your own reverse proxy (for example Caddy `forward_auth`).
 
 ```bash
-# Pull and run the latest image from GHCR
-docker run -p 80:80 -p 443:443 \
+docker run -p 5000:5000 \
   -e DATABASE_URL="postgresql://user:pass@host:5432/catkin_auth" \
   -e JWT_SECRET="your-secure-secret" \
+  -e FERNET_KEY="your-fernet-key" \
   ghcr.io/agritheory/catkin:latest
 ```
+
+For the full demo stack (Postgres, auth, Caddy, and sample apps), use `docker compose up -d`.
 
 ## Configuration
 
@@ -97,6 +100,21 @@ docker run -p 80:80 -p 443:443 \
 OAuth providers are automatically configured if their client credentials are provided via environment variables. Supported providers:
 
 - **Frappe**: `FRAPPE_BASE_URL`, `FRAPPE_CLIENT_ID`, `FRAPPE_CLIENT_SECRET`
+
+Frappe runs on your **deployed ERP site** (`FRAPPE_BASE_URL`, e.g. `https://erp.agritheory.com`). Catkin is a separate app; users still return to **Catkin’s public URL** after ERP login. Configure the OAuth Client on **ERP** (Setup → Integrations → OAuth Client) with redirect URIs that point at Catkin—not at `erp.agritheory.com`.
+
+| You are running Catkin… | Register on ERP OAuth Client **Redirect URIs** |
+|-------------------------|--------------------------------------------------|
+| Locally via Compose (`localhost:8000`) | `http://localhost:8000/auth/oauth/frappe/callback` |
+| In production (e.g. `https://auth.example.com`) | `https://auth.example.com/auth/oauth/frappe/callback` |
+
+You can register **both** (space-separated) on the same OAuth Client for dev + prod.
+
+Frappe validates **Redirect URIs** only **after** ERP login; an empty **Redirect URIs** field causes `Mismatching redirect URI` even if **Default Redirect URI** looks correct. Set **Default Redirect URI** to one of the registered URLs. Save, then `bench --site <site> clear-cache` on the ERP server.
+
+In Catkin `.env`, set `FRAPPE_REDIRECT_URI` and `OAUTH_CALLBACK_BASE` to match the URL you use in the browser (local or production).
+
+**Local Catkin + production ERP:** if OAuth fails with `Mismatching redirect URI` on `erp.agritheory.com`, the OAuth Client **`redirect_uris` field is empty or wrong on the ERP database** — see [docs/FRAPPE_OAUTH_PRODUCTION.md](docs/FRAPPE_OAUTH_PRODUCTION.md) for the `bench console` fix (no Catkin code change).
 - **Google**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - **GitHub**: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
 
